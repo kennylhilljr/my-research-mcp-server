@@ -1,11 +1,28 @@
-# My Research MCP Server
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="research-mcp: academic research for AI agents" width="100%">
+</p>
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![MCP](https://img.shields.io/badge/MCP-compatible-purple.svg)](https://modelcontextprotocol.io/)
-[![Tools](https://img.shields.io/badge/tools-53-orange.svg)](#tools-53-total)
+<p align="center">
+  <a href="https://www.python.org/downloads/"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a>
+  <a href="https://modelcontextprotocol.io/"><img alt="MCP compatible" src="https://img.shields.io/badge/MCP-compatible-7c5cff"></a>
+  <a href="#tools-53-total"><img alt="53 tools" src="https://img.shields.io/badge/tools-53-orange"></a>
+  <img alt="15 source categories" src="https://img.shields.io/badge/sources-15-blue">
+</p>
 
-A multi-source academic research platform built on the [Model Context Protocol](https://modelcontextprotocol.io/). Searches, downloads, indexes, and queries scholarly content from 15 source categories through 53 tools, backed by SQLite FTS5 full-text search, DuckDB analytics, and local semantic vector search.
+<p align="center">
+  <a href="#data-sources">Data sources</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#tools-53-total">Tools</a> &middot;
+  <a href="#quick-start">Quick start</a> &middot;
+  <a href="#environment-variables">Configuration</a> &middot;
+  <a href="#troubleshooting">Troubleshooting</a> &middot;
+  <a href="#contributing">Contributing</a>
+</p>
+
+---
+
+**research-mcp** is a multi-source academic research server built on the [Model Context Protocol](https://modelcontextprotocol.io/). It searches, downloads, indexes, and queries scholarly content from 15 source categories through 53 tools, backed by SQLite FTS5 full-text search, DuckDB analytics, and local semantic vector search.
 
 ## Prerequisites
 
@@ -72,100 +89,17 @@ Crawlable projects for local FTS indexing: Keycloak, Ory (Kratos/Hydra/Keto/Oath
 
 ## Architecture
 
-### System Context
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="Architecture: an MCP client calls the FastMCP server, which uses HTTP clients, a SQLite FTS5 paper index, DuckDB and fastembed, with data on the local filesystem" width="100%">
+</p>
 
-```mermaid
-graph TD
-    Client["MCP Client<br/>(Claude Desktop / Claude Code / IDE)"]
-    Server["My Research MCP Server<br/>53 Tools (FastMCP)"]
+### Research workflow
 
-    Client -->|"MCP Protocol<br/>(stdio / SSE)"| Server
+<p align="center">
+  <img src="docs/assets/workflow.svg" alt="Workflow: search, download, extract and chunk, index, query, with optional embedding and semantic search" width="100%">
+</p>
 
-    Server --> Academic["Academic APIs<br/>arXiv, Semantic Scholar,<br/>OpenAlex, CORE, OSF,<br/>Crossref, Unpaywall"]
-    Server --> Biomed["Biomedical & Citations<br/>Europe PMC, OpenCitations,<br/>ClinicalTrials.gov,<br/>retraction checks"]
-    Server --> Institutional["Institutional Repos<br/>MIT, Harvard,<br/>Cornell, Penn"]
-    Server --> Cloud["Cloud Docs<br/>AWS, GCP,<br/>MS Learn"]
-    Server --> IAM["IAM Docs<br/>Google PSE / Vertex /<br/>Brave / SerpAPI"]
-    Server --> GitHub["GitHub API<br/>Repos, Code,<br/>READMEs"]
-```
-
-### Component Diagram
-
-```mermaid
-graph TD
-    subgraph Server["My Research MCP Server"]
-        FastMCP["FastMCP Layer<br/>53 @mcp.tool() functions"]
-
-        FastMCP --> HTTP["HTTP Clients<br/>requests + rate limiters<br/>(3s arXiv, 1s S2, 6.5s CORE)"]
-        FastMCP --> PaperIndex["Paper Index<br/>SQLite FTS5 + BM25<br/>papers, chunks, chunks_fts"]
-        FastMCP --> DuckDB["DuckDB Engine<br/>Analytics SQL over<br/>SQLite + datasets<br/>(Parquet, CSV, JSON)"]
-        FastMCP --> Embed["fastembed Embeddings<br/>ONNX model (BAAI/bge-small-en)<br/>HNSW cosine search<br/>in DuckDB"]
-    end
-
-    subgraph FS["Filesystem"]
-        PDFs["~/arxiv-papers/<br/>(PDFs + SQLite DB)"]
-        Datasets["~/research-datasets/<br/>(Parquet/CSV/JSON)"]
-    end
-
-    PaperIndex --> PDFs
-    DuckDB --> Datasets
-    Embed --> PDFs
-```
-
-### Sequence: Search, Download, Index, Query
-
-```mermaid
-sequenceDiagram
-    participant C as MCP Client
-    participant S as MCP Server
-    participant A as External API
-    participant F as Filesystem
-
-    C->>S: search_arxiv()
-    S->>A: GET /api/query
-    A-->>S: Atom XML response
-    S-->>C: JSON results
-
-    C->>S: download_paper()
-    S->>A: GET /pdf/{id}
-    A-->>S: PDF bytes (stream)
-    S->>F: Write PDF
-    S->>F: PyMuPDF extract
-    F-->>S: pages[]
-    S->>S: chunk_pages()
-    S->>F: SQLite upsert
-    S-->>C: JSON (indexed)
-
-    C->>S: query_papers()
-    S->>F: FTS5 MATCH query
-    F-->>S: BM25-ranked rows
-    S-->>C: JSON results
-```
-
-### Sequence: Semantic Vector Search
-
-```mermaid
-sequenceDiagram
-    participant C as MCP Client
-    participant S as MCP Server
-    participant E as fastembed
-    participant D as DuckDB
-
-    C->>S: embed_chunks()
-    S->>D: fetch unembedded
-    D-->>S: chunk texts
-    S->>E: encode(texts)
-    E-->>S: float[][] vectors
-    S->>D: INSERT embeddings
-    S-->>C: JSON (count)
-
-    C->>S: semantic_search()
-    S->>E: encode(query)
-    E-->>S: query vector
-    S->>D: cosine similarity
-    D-->>S: ranked chunks
-    S-->>C: JSON results
-```
+Semantic search is optional. `embed_chunks` reads the indexed chunks, encodes them with the local ONNX model, and stores the vectors in DuckDB, where `semantic_search` ranks them by cosine similarity.
 
 ---
 
