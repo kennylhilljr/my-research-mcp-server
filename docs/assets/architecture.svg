@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" role="img" aria-labelledby="t d">
+  <title id="t">Architecture</title>
+  <desc id="d">An MCP client talks to the FastMCP server over stdio or SSE. The server uses HTTP clients for external sources, a SQLite FTS5 paper index, a DuckDB engine and fastembed embeddings, with data stored on the local filesystem.</desc>
+  <style>
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .box { fill: #0f1a33; stroke: #3b82c4; stroke-width: 1.5; }
+    .core { fill: #1a2350; stroke: #7c5cff; stroke-width: 1.5; }
+    .ext { fill: #0f1a33; stroke: #2f6f5e; stroke-width: 1.5; }
+    .store { fill: #1d1a2e; stroke: #a07838; stroke-width: 1.5; }
+    .group { fill: none; stroke: #3d4f78; stroke-width: 1.5; stroke-dasharray: 7 6; }
+    .line { stroke: #5b7096; stroke-width: 1.8; fill: none; }
+    .h { fill: #f2f6ff; font-size: 17px; font-weight: 700; }
+    .s { fill: #9fb2d4; font-size: 13px; }
+    .lbl { fill: #7fb8ff; font-size: 13px; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5b7096"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="620" rx="20" fill="#0b1220"/>
+
+  <rect class="box" x="40" y="215" width="190" height="110" rx="12"/>
+  <text x="135" y="256" text-anchor="middle" class="sans h">MCP client</text>
+  <text x="135" y="280" text-anchor="middle" class="sans s">Claude Desktop</text>
+  <text x="135" y="298" text-anchor="middle" class="sans s">Claude Code, IDEs</text>
+  <path class="line" d="M230 270 L330 270" marker-end="url(#a)"/>
+  <text x="280" y="258" text-anchor="middle" class="mono lbl">stdio</text>
+  <text x="280" y="296" text-anchor="middle" class="mono lbl">or SSE</text>
+
+  <rect class="group" x="335" y="40" width="400" height="540" rx="16"/>
+  <text x="535" y="68" text-anchor="middle" class="sans h">research-mcp server</text>
+
+  <rect class="core" x="365" y="92" width="340" height="62" rx="10"/>
+  <text x="535" y="119" text-anchor="middle" class="sans h">FastMCP layer</text>
+  <text x="535" y="139" text-anchor="middle" class="mono s">53 @mcp.tool() functions</text>
+
+  <path class="line" d="M535 154 L535 180" marker-end="url(#a)"/>
+
+  <rect class="box" x="365" y="182" width="340" height="82" rx="10"/>
+  <text x="535" y="208" text-anchor="middle" class="sans h">HTTP clients</text>
+  <text x="535" y="229" text-anchor="middle" class="mono s">requests + per-source rate limits</text>
+  <text x="535" y="247" text-anchor="middle" class="mono s">arXiv 3s, Semantic Scholar 1s, CORE 6.5s</text>
+
+  <rect class="box" x="365" y="290" width="340" height="82" rx="10"/>
+  <text x="535" y="316" text-anchor="middle" class="sans h">Paper index</text>
+  <text x="535" y="337" text-anchor="middle" class="mono s">SQLite FTS5 + BM25</text>
+  <text x="535" y="355" text-anchor="middle" class="mono s">papers, chunks, chunks_fts</text>
+
+  <rect class="box" x="365" y="398" width="340" height="82" rx="10"/>
+  <text x="535" y="424" text-anchor="middle" class="sans h">DuckDB engine</text>
+  <text x="535" y="445" text-anchor="middle" class="mono s">read-only SQL over the index</text>
+  <text x="535" y="463" text-anchor="middle" class="mono s">and Parquet, CSV, JSON datasets</text>
+
+  <rect class="box" x="365" y="492" width="340" height="70" rx="10"/>
+  <text x="535" y="518" text-anchor="middle" class="sans h">fastembed embeddings</text>
+  <text x="535" y="540" text-anchor="middle" class="mono s">BGE small ONNX, HNSW cosine search</text>
+
+  <path class="line" d="M705 223 L790 223"/>
+  <path class="line" d="M790 85 L790 505"/>
+  <path class="line" d="M790 85 L850 85" marker-end="url(#a)"/>
+  <path class="line" d="M790 165 L850 165" marker-end="url(#a)"/>
+  <path class="line" d="M790 245 L850 245" marker-end="url(#a)"/>
+  <path class="line" d="M790 325 L850 325" marker-end="url(#a)"/>
+  <path class="line" d="M790 405 L850 405" marker-end="url(#a)"/>
+  <path class="line" d="M790 505 L850 505" marker-end="url(#a)"/>
+
+  <rect class="ext" x="855" y="55" width="300" height="60" rx="10"/>
+  <text x="1005" y="80" text-anchor="middle" class="sans h">Academic APIs</text>
+  <text x="1005" y="100" text-anchor="middle" class="sans s">arXiv, Semantic Scholar, OpenAlex, CORE, Crossref</text>
+  <rect class="ext" x="855" y="135" width="300" height="60" rx="10"/>
+  <text x="1005" y="160" text-anchor="middle" class="sans h">Biomedical and citations</text>
+  <text x="1005" y="180" text-anchor="middle" class="sans s">Europe PMC, OpenCitations, ClinicalTrials.gov</text>
+  <rect class="ext" x="855" y="215" width="300" height="60" rx="10"/>
+  <text x="1005" y="240" text-anchor="middle" class="sans h">Institutional repositories</text>
+  <text x="1005" y="260" text-anchor="middle" class="sans s">MIT, Harvard, Cornell, Penn</text>
+  <rect class="ext" x="855" y="295" width="300" height="60" rx="10"/>
+  <text x="1005" y="320" text-anchor="middle" class="sans h">Cloud docs</text>
+  <text x="1005" y="340" text-anchor="middle" class="sans s">AWS, Google Cloud, Microsoft Learn</text>
+  <rect class="ext" x="855" y="375" width="300" height="60" rx="10"/>
+  <text x="1005" y="400" text-anchor="middle" class="sans h">IAM docs</text>
+  <text x="1005" y="420" text-anchor="middle" class="sans s">Google PSE, Vertex AI, Brave, SerpAPI</text>
+  <rect class="ext" x="855" y="475" width="300" height="60" rx="10"/>
+  <text x="1005" y="500" text-anchor="middle" class="sans h">GitHub API</text>
+  <text x="1005" y="520" text-anchor="middle" class="sans s">repositories, code, READMEs</text>
+
+  <path class="line" d="M365 331 L290 331 L290 470 L230 470" marker-end="url(#a)"/>
+  <path class="line" d="M365 439 L290 439"/>
+  <path class="line" d="M365 527 L290 527 L290 470"/>
+  <rect class="store" x="40" y="415" width="190" height="110" rx="12"/>
+  <text x="135" y="452" text-anchor="middle" class="sans h">Local storage</text>
+  <text x="135" y="475" text-anchor="middle" class="mono s">~/arxiv-papers</text>
+  <text x="135" y="493" text-anchor="middle" class="mono s">~/research-datasets</text>
+</svg>

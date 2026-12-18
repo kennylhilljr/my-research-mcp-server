@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="400" viewBox="0 0 1180 400" role="img" aria-labelledby="t d">
+  <title id="t">Research workflow</title>
+  <desc id="d">A paper moves through search, download, extract and chunk, index and query. From the index it can also be embedded for semantic search.</desc>
+  <style>
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .box { fill: #0f1a33; stroke: #3b82c4; stroke-width: 1.5; }
+    .alt { fill: #1a2350; stroke: #7c5cff; stroke-width: 1.5; }
+    .line { stroke: #5b7096; stroke-width: 1.8; fill: none; }
+    .n { fill: #58b4ff; font-size: 13px; font-weight: 700; }
+    .h { fill: #f2f6ff; font-size: 17px; font-weight: 700; }
+    .s { fill: #9fb2d4; font-size: 11px; }
+    .lbl { fill: #7fb8ff; font-size: 13px; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5b7096"/>
+    </marker>
+  </defs>
+  <rect width="1180" height="400" rx="20" fill="#0b1220"/>
+
+  <rect class="box" x="40" y="60" width="180" height="104" rx="12"/>
+  <text x="58" y="88" class="mono n">01</text>
+  <text x="58" y="112" class="sans h">Search</text>
+  <text x="58" y="134" class="mono s">search_arxiv</text>
+  <text x="58" y="152" class="mono s">search_openalex</text>
+
+  <rect class="box" x="270" y="60" width="180" height="104" rx="12"/>
+  <text x="288" y="88" class="mono n">02</text>
+  <text x="288" y="112" class="sans h">Download</text>
+  <text x="288" y="134" class="mono s">download_paper</text>
+  <text x="288" y="152" class="mono s">download_paper_by_doi</text>
+
+  <rect class="box" x="500" y="60" width="180" height="104" rx="12"/>
+  <text x="518" y="88" class="mono n">03</text>
+  <text x="518" y="112" class="sans h">Extract, chunk</text>
+  <text x="518" y="134" class="mono s">PyMuPDF text</text>
+  <text x="518" y="152" class="mono s">1500 chars, 200 overlap</text>
+
+  <rect class="box" x="730" y="60" width="180" height="104" rx="12"/>
+  <text x="748" y="88" class="mono n">04</text>
+  <text x="748" y="112" class="sans h">Index</text>
+  <text x="748" y="134" class="mono s">SQLite FTS5</text>
+  <text x="748" y="152" class="mono s">BM25 ranking</text>
+
+  <rect class="box" x="960" y="60" width="180" height="104" rx="12"/>
+  <text x="978" y="88" class="mono n">05</text>
+  <text x="978" y="112" class="sans h">Query</text>
+  <text x="978" y="134" class="mono s">query_papers</text>
+  <text x="978" y="152" class="mono s">get_paper_text</text>
+
+  <path class="line" d="M220 112 L268 112" marker-end="url(#a)"/>
+  <path class="line" d="M450 112 L498 112" marker-end="url(#a)"/>
+  <path class="line" d="M680 112 L728 112" marker-end="url(#a)"/>
+  <path class="line" d="M910 112 L958 112" marker-end="url(#a)"/>
+
+  <path class="line" d="M820 164 L820 232" marker-end="url(#a)"/>
+  <text x="834" y="204" class="mono lbl">optional</text>
+
+  <rect class="alt" x="730" y="234" width="180" height="104" rx="12"/>
+  <text x="748" y="262" class="mono n">06</text>
+  <text x="748" y="286" class="sans h">Embed</text>
+  <text x="748" y="308" class="mono s">embed_chunks</text>
+  <text x="748" y="326" class="mono s">fastembed, DuckDB</text>
+
+  <rect class="alt" x="960" y="234" width="180" height="104" rx="12"/>
+  <text x="978" y="262" class="mono n">07</text>
+  <text x="978" y="286" class="sans h">Semantic search</text>
+  <text x="978" y="308" class="mono s">semantic_search</text>
+  <text x="978" y="326" class="mono s">cosine similarity</text>
+
+  <path class="line" d="M910 286 L958 286" marker-end="url(#a)"/>
+
+  <text x="40" y="238" class="sans h">Rate limits</text>
+  <text x="40" y="264" class="mono s">arXiv: 3s between calls</text>
+  <text x="40" y="284" class="mono s">Semantic Scholar: 1s</text>
+  <text x="40" y="304" class="mono s">CORE: 6.5s (about 10 requests a minute)</text>
+</svg>
