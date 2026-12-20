@@ -8,6 +8,8 @@
 > **When this repository will be archived:** after cutover, once v2 has had 14 days of daily use with no fallback to v1 and the owner has given an explicit go-ahead (step 10, "Retire v1", of the cutover runbook). Until then it is not archived, so critical v1 fixes can still land.
 >
 > Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) for what v1 still accepts.
+>
+> Choose by situation: new work, new tools and new sources go to [research-mcp](https://github.com/kennylhilljr/research-mcp) (v2, the current pilot target). Use this repository only if an existing MCP client is still configured against it.
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -16,11 +18,27 @@
 
 A multi-source academic research platform built on the [Model Context Protocol](https://modelcontextprotocol.io/). Searches, downloads, indexes, and queries scholarly content from 15 source categories through 53 tools, backed by SQLite FTS5 full-text search, DuckDB analytics, and local semantic vector search.
 
+## Status and versions
+
+Checked against the code on 2026-12-20:
+
+| Item | Value | Where it comes from |
+|------|-------|---------------------|
+| Role | Legacy v1, critical fixes only | Banner above, [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Tool count | 53 `@mcp.tool()` functions | `server.py` |
+| Package version | 2.0.0 | `pyproject.toml` (this is the package number, not the "v1" label above) |
+| `research_mcp` helper package | 3.0.0 | `research_mcp/__init__.py` |
+| Python | 3.10 or newer; CI runs 3.10, 3.11 and 3.12 | `pyproject.toml`, `.github/workflows/ci.yml` |
+| MCP SDK | `mcp>=1.0.0,<2` | `pyproject.toml` |
+| License | MIT | [LICENSE](LICENSE) |
+
+`RESEARCH_MCP_MODERNIZATION_SPEC.md` and the two fix plans are design notes from the modernization audit. The spec still says 47 tools, so treat its numbers as dated.
+
 ## Prerequisites
 
 - **Python 3.10+** (3.11 or 3.12 recommended)
 - **pip** or a package manager like `uv`
-- ~200 MB disk space for the fastembed ONNX model (downloaded on first use of `embed_chunks`)
+- Disk space for the fastembed ONNX model, which is downloaded on first use of `embed_chunks`
 - Optional: API keys for enhanced functionality (see [Environment Variables](#environment-variables))
 
 ## Data Sources
@@ -336,12 +354,14 @@ python server.py --transport sse --port 8080  # HTTP/SSE
         "CORE_API_KEY": "your-core-api-key",
         "GOOGLE_DEVKNOWLEDGE_API_KEY": "your-google-api-key",
         "GOOGLE_PSE_CX": "your-pse-cx-id",
-        "GITHUB_TOKEN": "ghp_your_token"
+        "GITHUB_TOKEN": "your-github-token"
       }
     }
   }
 }
 ```
+
+The SSE transport has no authentication of its own. Run it only on a machine you control, and do not expose the port to a network you do not trust.
 
 ### Claude Code
 
@@ -439,7 +459,7 @@ You: Find semantically similar passages to "access control policy evaluation"
 
 ### fastembed model download hangs or fails
 
-The first call to `embed_chunks` downloads the ONNX model (~100 MB). If this fails behind a proxy, download manually:
+The first call to `embed_chunks` downloads the ONNX model. If this fails behind a proxy, download manually:
 
 ```bash
 python -c "from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')"
