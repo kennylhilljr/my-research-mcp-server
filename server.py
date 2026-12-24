@@ -676,9 +676,11 @@ def _is_https_on(url: str, hosts: tuple) -> bool:
 def _redact(text: str) -> str:
     """Remove search API keys from text that goes back to the client."""
     for secret in (GOOGLE_DEVKNOWLEDGE_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY):
+        secret = (secret or "").strip()
         if secret:
-            text = text.replace(secret, "[redacted]")
-            text = text.replace(quote_plus(secret), "[redacted]")
+            # As sent, in a URL, and as Python quotes it in a header error.
+            for form in (secret, quote_plus(secret), repr(secret)[1:-1]):
+                text = text.replace(form, "[redacted]")
     return text
 
 
@@ -2546,7 +2548,7 @@ def search_psyarxiv(
 # https://core.ac.uk/services/api
 
 CORE_API_BASE = "https://api.core.ac.uk/v3"
-CORE_API_KEY = os.environ.get("CORE_API_KEY", "")
+CORE_API_KEY = os.environ.get("CORE_API_KEY", "").strip()
 _core_rate_limit = _make_rate_limiter(6.5)  # CORE (~10 req/min free tier)
 
 
@@ -2803,7 +2805,7 @@ def download_core_paper(
 AWS_DOCS_SEARCH_URL = "https://proxy.search.docs.aws.com/search"
 AWS_DOCS_USER_AGENT = "my-research-mcp-server/2.0 (+docs-search)"
 
-GOOGLE_DEVKNOWLEDGE_API_KEY = os.environ.get("GOOGLE_DEVKNOWLEDGE_API_KEY")
+GOOGLE_DEVKNOWLEDGE_API_KEY = os.environ.get("GOOGLE_DEVKNOWLEDGE_API_KEY", "").strip()
 GOOGLE_DEVKNOWLEDGE_BASE = "https://developerknowledge.googleapis.com/v1alpha"
 
 MS_LEARN_SEARCH_URL = "https://learn.microsoft.com/api/search"
@@ -3003,7 +3005,13 @@ def fetch_cloud_doc_page(url: str, max_chars: int = 20000) -> str:
             )
             if resp.status_code not in (301, 302, 303, 307, 308):
                 break
-            target = urljoin(target, resp.headers.get("Location", ""))
+            location = resp.headers.get("Location")
+            if not location:
+                return json.dumps({
+                    "error": f"HTTP {resp.status_code} with no Location header",
+                    "url": url,
+                }, indent=2)
+            target = urljoin(target, location)
             if not _is_https_on(target, allowed):
                 return json.dumps({
                     "error": f"Redirect target must be https and on one of: {', '.join(allowed)}",
@@ -3110,8 +3118,8 @@ IAM_PROJECTS = {
 
 GOOGLE_PSE_CX = os.environ.get("GOOGLE_PSE_CX")
 CUSTOM_SEARCH_URL = "https://www.googleapis.com/customsearch/v1"
-SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY")
-BRAVE_SEARCH_API_KEY = os.environ.get("BRAVE_SEARCH_API_KEY")
+SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY", "").strip()
+BRAVE_SEARCH_API_KEY = os.environ.get("BRAVE_SEARCH_API_KEY", "").strip()
 IAM_DOCS_SEARCH_PROVIDER = os.environ.get("IAM_DOCS_SEARCH_PROVIDER", "auto").strip().lower()
 
 VERTEX_AI_PROJECT = os.environ.get("VERTEX_AI_PROJECT")
@@ -3678,7 +3686,7 @@ def list_iam_indexed() -> str:
 # at 60 req/hr.
 
 GITHUB_API_BASE = "https://api.github.com"
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 
 
 def _github_headers() -> dict:

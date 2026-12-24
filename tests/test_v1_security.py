@@ -300,6 +300,23 @@ def test_fetch_cloud_doc_page_follows_a_redirect_on_the_list(mock_get):
     assert mock_get.call_args.args[0] == "https://docs.aws.amazon.com/b"
 
 
+@pytest.mark.parametrize("headers", [{}, {"Location": ""}])
+@patch("server.requests.get")
+def test_fetch_cloud_doc_page_names_a_redirect_without_a_target(mock_get, headers):
+    mock_get.return_value = _response(302, headers=headers)
+    out = json.loads(server.fetch_cloud_doc_page("https://docs.aws.amazon.com/a"))
+    assert out["error"] == "HTTP 302 with no Location header"
+    assert mock_get.call_count == 1
+
+
+@patch("server.requests.get")
+def test_fetch_cloud_doc_page_stops_a_redirect_loop(mock_get):
+    mock_get.return_value = _response(302, headers={"Location": "/a"})
+    out = json.loads(server.fetch_cloud_doc_page("https://docs.aws.amazon.com/a"))
+    assert out["error"] == "Too many redirects"
+    assert mock_get.call_count == 6
+
+
 # ── API keys in error text ───────────────────────────────────────────────
 
 FAKE_KEY = "fake key/+value"
@@ -317,6 +334,39 @@ def test_search_gcp_docs_error_has_no_key(monkeypatch):
         out = server.search_gcp_docs("iam")
     assert "fake" not in out
     assert mock_get.call_args.kwargs["headers"] == {"X-goog-api-key": FAKE_KEY}
+
+
+@pytest.mark.parametrize("key", ["fake-key\n", "fake\n-key"])
+def test_a_key_refused_as_a_header_is_not_in_the_error(monkeypatch, key):
+    def refuse(url, headers=None, **kwargs):
+        value = headers["X-goog-api-key"].encode()
+        raise ValueError(f"Invalid header value {value!r}")
+
+    monkeypatch.setattr(server, "GOOGLE_DEVKNOWLEDGE_API_KEY", key)
+    with patch("server.requests.get", side_effect=refuse):
+        out = json.loads(server.search_gcp_docs("iam"))
+    assert "Invalid header value" in out["error"]
+    assert "fake" not in out["error"]
+
+
+def test_keys_are_read_without_a_trailing_newline():
+    names = (
+        "GOOGLE_DEVKNOWLEDGE_API_KEY",
+        "SERPAPI_API_KEY",
+        "BRAVE_SEARCH_API_KEY",
+        "CORE_API_KEY",
+        "GITHUB_TOKEN",
+    )
+    code = f"import server; print([getattr(server, n) for n in {names}])"
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(server.__file__).parent,
+        env={**os.environ, **dict.fromkeys(names, "fake-key\n")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert run.stdout.splitlines()[-1] == str(["fake-key"] * len(names))
 
 
 @pytest.mark.parametrize(
