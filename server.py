@@ -25,6 +25,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -3002,9 +3003,11 @@ def fetch_cloud_doc_page(url: str, max_chars: int = 20000) -> str:
                 break
             target = urljoin(target, resp.headers.get("Location", ""))
             if not _is_https_on(target, allowed):
-                return json.dumps(
-                    {"error": "Redirect left the allowed sites", "url": url}, indent=2
-                )
+                return json.dumps({
+                    "error": f"Redirect target must be https and on one of: {', '.join(allowed)}",
+                    "url": url,
+                    "redirect_url": target,
+                }, indent=2)
         else:
             return json.dumps({"error": "Too many redirects", "url": url}, indent=2)
         resp.raise_for_status()
@@ -3858,17 +3861,15 @@ def _duckdb() -> "object":
 
 
 def _copy_paper_index(con, db_path: str) -> None:
-    """Copy the papers and chunks tables into *con* under the name papers_db.
+    """Copy the papers and chunks tables into the DuckDB database *con* has open.
 
     DuckDB's sqlite extension is not used here: its sqlite_scan opens any
     database file, whatever the access settings say. The rows pass through a
     private temporary folder, which DuckDB loads far faster than Python objects.
     """
-    con.execute("ATTACH ':memory:' AS papers_db")
-    if not Path(db_path).exists():
-        return
     source = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     try:
+        source.execute("BEGIN")  # both tables from the same moment
         with tempfile.TemporaryDirectory() as folder:
             for table in ("papers", "chunks"):
                 info = source.execute(f"PRAGMA table_info({table})").fetchall()
@@ -3879,7 +3880,7 @@ def _copy_paper_index(con, db_path: str) -> None:
                     for row in info
                 }
                 columns = ", ".join(f'"{name}" {kind}' for name, kind in types.items())
-                con.execute(f"CREATE TABLE papers_db.{table} ({columns})")
+                con.execute(f"CREATE TABLE {table} ({columns})")
                 path = Path(folder) / f"{table}.ndjson"
                 with open(path, "w", encoding="utf-8") as out:
                     for row in source.execute(f"SELECT * FROM {table}"):
@@ -3887,12 +3888,62 @@ def _copy_paper_index(con, db_path: str) -> None:
                 if path.stat().st_size:
                     spec = ", ".join(f"'{name}': '{kind}'" for name, kind in types.items())
                     con.execute(
-                        f"INSERT INTO papers_db.{table} BY NAME SELECT * FROM "
+                        f"INSERT INTO {table} BY NAME SELECT * FROM "
                         f"read_json(?, format='newline_delimited', columns={{{spec}}})",
                         [str(path)],
                     )
     finally:
         source.close()
+
+
+_index_copy_lock = threading.Lock()
+_index_copy_dir = None  # private folder, removed when the process exits
+_index_copy = None  # (signature of the SQLite files, path of the DuckDB copy)
+
+
+def _index_signature(db_path: str) -> tuple:
+    """Changes whenever the SQLite file or its write-ahead log does."""
+    signature = [str(Path(db_path).resolve())]
+    for name in (db_path, f"{db_path}-wal"):
+        try:
+            info = os.stat(name)
+        except FileNotFoundError:
+            info = None
+        # An empty log holds nothing, and merely opening the database can create one.
+        signature.append(
+            (info.st_ino, info.st_size, info.st_mtime_ns) if info and info.st_size else None
+        )
+    return tuple(signature)
+
+
+def _attach_paper_index(con, db_path: str) -> None:
+    """Attach a read-only copy of the paper index to *con* as papers_db.
+
+    The copy is rebuilt only after the index changes.
+    """
+    import duckdb
+
+    global _index_copy_dir, _index_copy
+    if not Path(db_path).exists():
+        con.execute("ATTACH ':memory:' AS papers_db")
+        return
+    with _index_copy_lock:
+        signature = _index_signature(db_path)
+        if _index_copy is None or _index_copy[0] != signature:
+            if _index_copy_dir is None:
+                _index_copy_dir = tempfile.TemporaryDirectory(prefix="research-mcp-")
+            path = Path(_index_copy_dir.name) / f"{uuid.uuid4().hex}.duckdb"
+            try:
+                with duckdb.connect(str(path)) as build:
+                    _copy_paper_index(build, db_path)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            old, _index_copy = _index_copy, (signature, path)
+            if old:
+                old[1].unlink(missing_ok=True)  # open readers keep their handle
+        copy = str(_index_copy[1]).replace("'", "''")
+        con.execute(f"ATTACH '{copy}' AS papers_db (READ_ONLY)")
 
 
 def _locked_duckdb(allowed_dirs: list, papers_db: str = ""):
@@ -3905,7 +3956,7 @@ def _locked_duckdb(allowed_dirs: list, papers_db: str = ""):
     con = duckdb.connect(database=":memory:")
     try:
         if papers_db:
-            _copy_paper_index(con, papers_db)
+            _attach_paper_index(con, papers_db)
         dirs = ", ".join("'{}'".format(d.replace("'", "''")) for d in allowed_dirs)
         con.execute(f"SET allowed_directories = [{dirs}]")
         con.execute("SET autoinstall_known_extensions = false")
@@ -3954,7 +4005,7 @@ def _duckdb_rows_to_json(cur) -> dict:
 def analytics_sql(sql: str, limit: int = 100) -> str:
     """
     Run read-only SQL analytics over the local papers/chunks SQLite DB via
-    DuckDB. Its tables are copied into schema `papers_db` for each query.
+    DuckDB. Queries read a private copy of its tables, in schema `papers_db`.
 
     Tables available:
         papers_db.papers   - paper metadata (arxiv_id, title, authors JSON,

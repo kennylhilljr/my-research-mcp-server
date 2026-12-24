@@ -1,6 +1,10 @@
 """Regression tests for the critical v1 security and data-loss fixes."""
 
 import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -113,6 +117,53 @@ def test_sql_tools_cannot_open_another_database(paper_db, tool, sql):
     assert "title in other.db" not in out
 
 
+def _count_conversions(monkeypatch):
+    calls = []
+    real = server._copy_paper_index
+
+    def counted(con, db_path):
+        calls.append(db_path)
+        real(con, db_path)
+
+    monkeypatch.setattr(server, "_copy_paper_index", counted)
+    return calls
+
+
+def _titles():
+    out = json.loads(server.analytics_sql("SELECT title FROM papers_db.papers ORDER BY arxiv_id"))
+    return [row["title"] for row in out["rows"]]
+
+
+def test_analytics_sql_converts_the_index_only_when_it_changes(paper_db, monkeypatch):
+    calls = _count_conversions(monkeypatch)
+    writer = server.PaperIndex(server.DEFAULT_DB_PATH)
+    assert _titles() == _titles() == ["title in index.db"]
+    assert len(calls) == 1
+    writer.upsert_paper({"arxiv_id": "2", "title": "new"}, [], "new.pdf", 1, "hash2")
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: _titles(), range(16)))
+    assert results == [["title in index.db", "new"]] * 16
+    assert len(calls) == 2
+    assert len(list(Path(server._index_copy_dir.name).iterdir())) == 1
+
+
+def test_the_index_copy_is_removed_at_exit(paper_db):
+    script = (
+        "import sys, server; server.DEFAULT_DB_PATH = sys.argv[1]; "
+        "server.analytics_sql('SELECT * FROM papers_db.papers'); print(server._index_copy[1])"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, server.DEFAULT_DB_PATH],
+        cwd=Path(server.__file__).parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    copy = Path(done.stdout.strip().splitlines()[-1])
+    assert copy.suffix == ".duckdb"
+    assert not copy.parent.exists()
+
+
 # ── fetch_cloud_doc_page ─────────────────────────────────────────────────
 
 
@@ -136,7 +187,8 @@ def test_fetch_cloud_doc_page_rejects_url(mock_get, url):
 def test_fetch_cloud_doc_page_does_not_follow_a_redirect_off_the_list(mock_get):
     mock_get.return_value = _response(302, headers={"Location": "http://192.168.0.1/x"})
     out = json.loads(server.fetch_cloud_doc_page("https://docs.aws.amazon.com/a"))
-    assert "error" in out
+    assert out["error"].startswith("Redirect target must be https and on one of: ")
+    assert out["redirect_url"] == "http://192.168.0.1/x"
     assert mock_get.call_count == 1
     assert mock_get.call_args.kwargs["allow_redirects"] is False
 
@@ -183,6 +235,33 @@ def test_search_iam_docs_error_has_no_key(monkeypatch, provider, variable):
         out = server.search_iam_docs("oauth")
     assert "error" in json.loads(out)
     assert "fake" not in out
+
+
+def _rejected(body):
+    """An HTTP error reply whose body echoes what was sent."""
+    resp = _response(400, text=body)
+    resp.raise_for_status.side_effect = requests.HTTPError(response=resp)
+    return resp
+
+
+# The second body puts the key across the point where the text is cut off.
+@pytest.mark.parametrize("padding", [0, 495])
+def test_search_gcp_docs_http_error_has_no_key(monkeypatch, padding):
+    monkeypatch.setattr(server, "GOOGLE_DEVKNOWLEDGE_API_KEY", FAKE_KEY)
+    with patch("server.requests.get", return_value=_rejected("x" * padding + FAKE_KEY)):
+        out = json.loads(server.search_gcp_docs("iam"))
+    assert "HTTP 400" in out["error"]
+    assert "fake" not in out["body"]
+
+
+@pytest.mark.parametrize("padding", [0, 195])
+def test_search_iam_docs_http_error_has_no_key(monkeypatch, padding):
+    monkeypatch.setattr(server, "IAM_DOCS_SEARCH_PROVIDER", "serpapi")
+    monkeypatch.setattr(server, "SERPAPI_API_KEY", FAKE_KEY)
+    with patch("server.requests.get", return_value=_rejected("x" * padding + FAKE_KEY)):
+        out = json.loads(server.search_iam_docs("oauth"))
+    assert "HTTP 400" in out["details"]
+    assert "fake" not in out["details"]
 
 
 # ── CORE key and PDF downloads ───────────────────────────────────────────
