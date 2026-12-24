@@ -23,7 +23,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -3842,12 +3844,16 @@ _duckdb_conn = None
 
 
 def _duckdb() -> "object":
-    """Return a shared in-memory DuckDB connection (lazy)."""
+    """Return a shared in-memory DuckDB connection (lazy).
+
+    For the embedding tools' fixed queries only. It is not locked down and has
+    the sqlite extension loaded, so caller SQL must use _locked_duckdb().
+    """
     global _duckdb_conn
     import duckdb
     if _duckdb_conn is None:
         _duckdb_conn = duckdb.connect(database=":memory:")
-        # Attach the SQLite papers index read-only so analytics_sql works.
+        # The embedding tools read chunks from the SQLite papers index.
         try:
             _duckdb_conn.execute("INSTALL sqlite; LOAD sqlite;")
             _duckdb_conn.execute(
@@ -3870,7 +3876,9 @@ def _copy_paper_index(con, db_path: str) -> None:
     source = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
     try:
         source.execute("BEGIN")  # both tables from the same moment
-        with tempfile.TemporaryDirectory() as folder:
+        # Inside this process's folder, so a later server can remove it after a kill.
+        parent = _index_copy_dir.name if _index_copy_dir else None
+        with tempfile.TemporaryDirectory(dir=parent) as folder:
             for table in ("papers", "chunks"):
                 info = source.execute(f"PRAGMA table_info({table})").fetchall()
                 if not info:
@@ -3897,7 +3905,7 @@ def _copy_paper_index(con, db_path: str) -> None:
 
 
 _index_copy_lock = threading.Lock()
-_index_copy_dir = None  # private folder, removed when the process exits
+_index_copy_dir = None  # private folder, removed at normal exit (see below after a kill)
 _index_copy = None  # (signature of the SQLite files, path of the DuckDB copy)
 
 
@@ -3916,6 +3924,29 @@ def _index_signature(db_path: str) -> tuple:
     return tuple(signature)
 
 
+_INDEX_DIR_PREFIX = "research-mcp-index-"
+
+
+def _remove_dead_index_copies() -> None:
+    """Delete index copies left by servers that were killed before they could."""
+    if os.name != "posix":  # os.kill(pid, 0) would end the process on Windows
+        return
+    name = re.compile(re.escape(_INDEX_DIR_PREFIX) + r"([1-9][0-9]{0,6})-[a-z0-9_]{8}")
+    for folder in Path(tempfile.gettempdir()).iterdir():
+        match = name.fullmatch(folder.name)
+        if not match:
+            continue
+        try:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            os.kill(int(match[1]), 0)
+        except ProcessLookupError:
+            shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
 def _attach_paper_index(con, db_path: str) -> None:
     """Attach a read-only copy of the paper index to *con* as papers_db.
 
@@ -3925,13 +3956,17 @@ def _attach_paper_index(con, db_path: str) -> None:
 
     global _index_copy_dir, _index_copy
     if not Path(db_path).exists():
-        con.execute("ATTACH ':memory:' AS papers_db")
-        return
+        raise FileNotFoundError(
+            f"No paper index at {db_path}; index a paper first or check ARXIV_DB_PATH"
+        )
     with _index_copy_lock:
         signature = _index_signature(db_path)
         if _index_copy is None or _index_copy[0] != signature:
             if _index_copy_dir is None:
-                _index_copy_dir = tempfile.TemporaryDirectory(prefix="research-mcp-")
+                _remove_dead_index_copies()
+                _index_copy_dir = tempfile.TemporaryDirectory(
+                    prefix=f"{_INDEX_DIR_PREFIX}{os.getpid()}-"
+                )
             path = Path(_index_copy_dir.name) / f"{uuid.uuid4().hex}.duckdb"
             try:
                 with duckdb.connect(str(path)) as build:

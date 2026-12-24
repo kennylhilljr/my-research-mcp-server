@@ -1,8 +1,10 @@
 """Regression tests for the critical v1 security and data-loss fixes."""
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,6 +20,17 @@ def _response(status=200, text="", headers=None, chunks=(), payload=None):
     resp.iter_content.return_value = chunks
     resp.json.return_value = payload
     return resp
+
+
+@pytest.fixture(autouse=True)
+def private_temp(tmp_path_factory, monkeypatch):
+    """Keep index copies, and their cleanup, out of the real temp folder."""
+    folder = tmp_path_factory.mktemp("private-tmp")
+    monkeypatch.setenv("TMPDIR", str(folder))
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    monkeypatch.setattr(server, "_index_copy_dir", None)
+    monkeypatch.setattr(server, "_index_copy", None)
+    return folder
 
 
 # ── SQL tools and the file system ────────────────────────────────────────
@@ -162,6 +175,68 @@ def test_the_index_copy_is_removed_at_exit(paper_db):
     copy = Path(done.stdout.strip().splitlines()[-1])
     assert copy.suffix == ".duckdb"
     assert not copy.parent.exists()
+
+
+def test_a_missing_paper_index_is_named_in_the_error(tmp_path, monkeypatch):
+    missing = tmp_path / "missing.db"
+    monkeypatch.setattr(server, "DEFAULT_DB_PATH", str(missing))
+    error = json.loads(server.analytics_sql("SELECT COUNT(*) FROM papers_db.papers"))["error"]
+    assert f"No paper index at {missing}" in error
+    assert "ARXIV_DB_PATH" in error
+    assert not missing.exists()
+
+
+def test_a_killed_servers_index_copy_is_removed_by_the_next(paper_db, private_temp):
+    script = (
+        "import sys, time, server; server.DEFAULT_DB_PATH = sys.argv[1]; "
+        "server.analytics_sql('SELECT 1'); print(server._index_copy[1], flush=True); "
+        "time.sleep(600)"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", script, server.DEFAULT_DB_PATH],
+        cwd=Path(server.__file__).parent,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as child:
+        try:
+            # Importing the server can print warnings first.
+            line = next(line for line in child.stdout if line.strip().endswith(".duckdb"))
+            left_behind = Path(line.strip()).parent
+        finally:
+            child.kill()
+    assert left_behind.parent == private_temp
+    assert left_behind.is_dir()
+
+    dead = f"research-mcp-index-{child.pid}-"
+    target = private_temp / "not-ours"
+    target.mkdir()
+    (private_temp / f"{dead}linklink").symlink_to(target)
+    (private_temp / f"{dead}filefile").write_text("")
+    kept = [
+        target,
+        private_temp / f"{dead}linklink",
+        private_temp / f"{dead}filefile",
+        private_temp / f"research-mcp-index-{os.getpid()}-livelive",
+        private_temp / f"{dead}longer-name",
+        private_temp / f"research-mcp-{child.pid}-abcdefgh",
+    ]
+    for folder in kept[3:]:
+        folder.mkdir()
+
+    assert "error" not in json.loads(server.analytics_sql("SELECT 1"))
+    assert not left_behind.exists()
+    assert [path for path in kept if not path.exists()] == []
+
+
+def test_another_users_folder_is_left_alone(private_temp, monkeypatch):
+    with subprocess.Popen([sys.executable, "-c", ""]) as child:
+        pass
+    folder = private_temp / f"research-mcp-index-{child.pid}-abcdefgh"
+    folder.mkdir()
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    server._remove_dead_index_copies()
+    assert folder.is_dir()
 
 
 # ── fetch_cloud_doc_page ─────────────────────────────────────────────────
