@@ -192,6 +192,6 @@ FastMCP server
 - `mcp>=1.0.0,<2`: FastMCP server framework (2.x removed `mcp.server.fastmcp`)
 - `requests>=2.28.0` — HTTP client
 - `pymupdf>=1.23.0` — PDF text extraction (imported as `fitz`)
-- `duckdb>=1.0.0` — Analytics SQL engine + vector search
+- `duckdb>=1.2.0` — Analytics SQL engine + vector search
 - `google-auth>=2.0.0` — Vertex AI authentication
 - `fastembed>=0.3.0` — Local ONNX text embeddings
