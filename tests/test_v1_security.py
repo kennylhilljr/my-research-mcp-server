@@ -77,6 +77,16 @@ def test_dataset_query_still_reads_datasets(datasets, sql):
     assert out["rows"] == [{"a": 1}]
 
 
+def test_listed_datasets_can_be_queried_through_a_symlinked_folder(datasets, monkeypatch):
+    link = datasets / "link"
+    link.symlink_to(datasets / "datasets", target_is_directory=True)
+    monkeypatch.setattr(server, "DUCKDB_DATASETS_DIR", str(link))
+    files = json.loads(server.list_datasets())["files"]
+    path = next(f["path"] for f in files if f["ext"] == ".csv")
+    out = json.loads(server.dataset_query(f"SELECT * FROM read_csv_auto('{path}')"))
+    assert out["rows"] == [{"a": 1}]
+
+
 @pytest.fixture
 def paper_db(datasets, monkeypatch):
     chunk = {"page_start": 1, "page_end": 1, "chunk_index": 0, "heading": ""}
@@ -91,6 +101,17 @@ def paper_db(datasets, monkeypatch):
         )
     monkeypatch.setattr(server, "DEFAULT_DB_PATH", str(datasets / "index.db"))
     return datasets
+
+
+@pytest.mark.parametrize("lost", ["copy", "folder"])
+def test_analytics_sql_rebuilds_a_copy_the_system_deleted(paper_db, lost):
+    sql = "SELECT count(*) AS n FROM papers_db.papers"
+    assert json.loads(server.analytics_sql(sql))["rows"] == [{"n": 1}]
+    copy = server._index_copy[1]
+    copy.unlink()
+    if lost == "folder":
+        copy.parent.rmdir()
+    assert json.loads(server.analytics_sql(sql))["rows"] == [{"n": 1}]
 
 
 def test_analytics_sql_still_reads_the_paper_index(paper_db):

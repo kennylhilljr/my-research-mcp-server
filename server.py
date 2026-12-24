@@ -3961,8 +3961,13 @@ def _attach_paper_index(con, db_path: str) -> None:
         )
     with _index_copy_lock:
         signature = _index_signature(db_path)
-        if _index_copy is None or _index_copy[0] != signature:
-            if _index_copy_dir is None:
+        # The system may delete old temporary files while the server runs.
+        if (
+            _index_copy is None
+            or _index_copy[0] != signature
+            or not _index_copy[1].exists()
+        ):
+            if _index_copy_dir is None or not Path(_index_copy_dir.name).is_dir():
                 _remove_dead_index_copies()
                 _index_copy_dir = tempfile.TemporaryDirectory(
                     prefix=f"{_INDEX_DIR_PREFIX}{os.getpid()}-"
@@ -4086,7 +4091,7 @@ def list_datasets() -> str:
 
     Set DUCKDB_DATASETS_DIR to change the root (default: ~/research-datasets).
     """
-    root = Path(DUCKDB_DATASETS_DIR)
+    root = Path(DUCKDB_DATASETS_DIR).resolve()  # the paths dataset_query accepts
     if not root.exists():
         return json.dumps({
             "datasets_dir": str(root),
