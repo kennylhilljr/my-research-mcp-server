@@ -23,18 +23,23 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import stat
+import tempfile
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urljoin
 
 import fitz  # PyMuPDF
 import requests
 from mcp.server.fastmcp import FastMCP
+from urllib3.util import parse_url
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -631,6 +636,54 @@ def _clamp(val, lo=1, hi=100):
     return max(lo, min(hi, int(val)))
 
 
+def _save_pdf(resp, filepath: Path) -> None:
+    """Write a PDF response beside *filepath*, then move it into place.
+
+    A dropped connection, an empty reply or a web page leaves an earlier copy as it was.
+    """
+    partial = filepath.with_name(f".{filepath.name}.{uuid.uuid4().hex}.part")
+    try:
+        with open(partial, "xb") as f:
+            for chunk in resp.iter_content(chunk_size=8192):
+                f.write(chunk)
+        with open(partial, "rb") as f:
+            if b"%PDF-" not in f.read(1024):
+                raise ValueError("response is not a PDF")
+        os.replace(partial, filepath)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def _is_https_on(url: str, hosts: tuple) -> bool:
+    """True for an https URL on one of *hosts* or a subdomain of one.
+
+    Parses with urllib3, as requests does, so both see the same host.
+    """
+    if "\\" in url or any(c.isspace() or not c.isprintable() for c in url):
+        return False
+    try:
+        parsed = parse_url(url)
+    except ValueError:
+        return False
+    host = (parsed.host or "").lower()
+    return (
+        parsed.scheme == "https"
+        and parsed.auth is None
+        and any(host == h or host.endswith("." + h) for h in hosts)
+    )
+
+
+def _redact(text: str) -> str:
+    """Remove search API keys from text that goes back to the client."""
+    for secret in (GOOGLE_DEVKNOWLEDGE_API_KEY, BRAVE_SEARCH_API_KEY, SERPAPI_API_KEY):
+        secret = (secret or "").strip()
+        if secret:
+            # As sent, in a URL, and as Python quotes it in a header error.
+            for form in (secret, quote_plus(secret), repr(secret)[1:-1]):
+                text = text.replace(form, "[redacted]")
+    return text
+
+
 def _index_downloaded_pdf(filepath, paper_meta, result, id_label):
     """Extract text from a downloaded PDF and index it. Mutates *result* in place."""
     try:
@@ -750,9 +803,7 @@ def download_paper(
     pdf_resp = requests.get(pdf_url, timeout=120, stream=True)
     pdf_resp.raise_for_status()
 
-    with open(filepath, "wb") as f:
-        for chunk in pdf_resp.iter_content(chunk_size=8192):
-            f.write(chunk)
+    _save_pdf(pdf_resp, filepath)
 
     file_size = filepath.stat().st_size
     result = {
@@ -1966,9 +2017,7 @@ def download_paper_by_doi(
         })
         pdf_resp.raise_for_status()
 
-        with open(filepath, "wb") as f:
-            for chunk in pdf_resp.iter_content(chunk_size=8192):
-                f.write(chunk)
+        _save_pdf(pdf_resp, filepath)
     except Exception as e:
         return json.dumps({
             "error": f"PDF download failed: {e}",
@@ -2499,7 +2548,7 @@ def search_psyarxiv(
 # https://core.ac.uk/services/api
 
 CORE_API_BASE = "https://api.core.ac.uk/v3"
-CORE_API_KEY = os.environ.get("CORE_API_KEY", "")
+CORE_API_KEY = os.environ.get("CORE_API_KEY", "").strip()
 _core_rate_limit = _make_rate_limiter(6.5)  # CORE (~10 req/min free tier)
 
 
@@ -2690,16 +2739,18 @@ def download_core_paper(
 
     try:
         logger.info(f"Downloading CORE paper {core_id} from {pdf_url}")
+        # The download URL comes from the CORE record; the key is only for CORE.
+        headers = _core_headers()
+        if not _is_https_on(pdf_url, ("core.ac.uk",)):
+            headers.pop("Authorization", None)
         pdf_resp = requests.get(
             pdf_url,
             timeout=120,
             stream=True,
-            headers=_core_headers(),
+            headers=headers,
         )
         pdf_resp.raise_for_status()
-        with open(filepath, "wb") as f:
-            for chunk in pdf_resp.iter_content(chunk_size=8192):
-                f.write(chunk)
+        _save_pdf(pdf_resp, filepath)
     except Exception as e:
         return json.dumps({
             "error": f"PDF download failed: {e}",
@@ -2754,7 +2805,7 @@ def download_core_paper(
 AWS_DOCS_SEARCH_URL = "https://proxy.search.docs.aws.com/search"
 AWS_DOCS_USER_AGENT = "my-research-mcp-server/2.0 (+docs-search)"
 
-GOOGLE_DEVKNOWLEDGE_API_KEY = os.environ.get("GOOGLE_DEVKNOWLEDGE_API_KEY")
+GOOGLE_DEVKNOWLEDGE_API_KEY = os.environ.get("GOOGLE_DEVKNOWLEDGE_API_KEY", "").strip()
 GOOGLE_DEVKNOWLEDGE_BASE = "https://developerknowledge.googleapis.com/v1alpha"
 
 MS_LEARN_SEARCH_URL = "https://learn.microsoft.com/api/search"
@@ -2837,7 +2888,6 @@ def search_gcp_docs(query: str, max_results: int = 10) -> str:
 
     max_results = _clamp(max_results, 1, 20)
     params = {
-        "key": GOOGLE_DEVKNOWLEDGE_API_KEY,
         "query": query,
         "pageSize": max_results,
         "filter": 'dataSource = "cloud.google.com"',
@@ -2846,6 +2896,7 @@ def search_gcp_docs(query: str, max_results: int = 10) -> str:
         resp = requests.get(
             f"{GOOGLE_DEVKNOWLEDGE_BASE}/documents:searchDocumentChunks",
             params=params,
+            headers={"X-goog-api-key": GOOGLE_DEVKNOWLEDGE_API_KEY},
             timeout=30,
         )
         resp.raise_for_status()
@@ -2853,10 +2904,10 @@ def search_gcp_docs(query: str, max_results: int = 10) -> str:
     except requests.HTTPError:
         return json.dumps({
             "error": f"GCP docs search failed: HTTP {resp.status_code}",
-            "body": resp.text[:500],
+            "body": _redact(resp.text)[:500],
         }, indent=2)
     except Exception as e:
-        return json.dumps({"error": f"GCP docs search failed: {e}"}, indent=2)
+        return json.dumps({"error": _redact(f"GCP docs search failed: {e}")}, indent=2)
 
     items = []
     for r in data.get("results", []):
@@ -2936,21 +2987,39 @@ def fetch_cloud_doc_page(url: str, max_chars: int = 20000) -> str:
         "cloud.google.com",
         "learn.microsoft.com",
     )
-    parsed = urlparse(url)
-    if not any(
-        parsed.netloc == host or parsed.netloc.endswith("." + host) for host in allowed
-    ):
+    if not _is_https_on(url, allowed):
         return json.dumps({
-            "error": f"URL must be on one of: {', '.join(allowed)}",
+            "error": f"URL must be https and on one of: {', '.join(allowed)}",
             "url": url,
         }, indent=2)
 
     try:
-        resp = requests.get(
-            url,
-            headers={"User-Agent": AWS_DOCS_USER_AGENT},
-            timeout=30,
-        )
+        target = url
+        # Follow redirects by hand so each one is checked before it is requested.
+        for _ in range(6):
+            resp = requests.get(
+                target,
+                headers={"User-Agent": AWS_DOCS_USER_AGENT},
+                timeout=30,
+                allow_redirects=False,
+            )
+            if resp.status_code not in (301, 302, 303, 307, 308):
+                break
+            location = resp.headers.get("Location")
+            if not location:
+                return json.dumps({
+                    "error": f"HTTP {resp.status_code} with no Location header",
+                    "url": url,
+                }, indent=2)
+            target = urljoin(target, location)
+            if not _is_https_on(target, allowed):
+                return json.dumps({
+                    "error": f"Redirect target must be https and on one of: {', '.join(allowed)}",
+                    "url": url,
+                    "redirect_url": target,
+                }, indent=2)
+        else:
+            return json.dumps({"error": "Too many redirects", "url": url}, indent=2)
         resp.raise_for_status()
         html = resp.text
     except Exception as e:
@@ -3049,8 +3118,8 @@ IAM_PROJECTS = {
 
 GOOGLE_PSE_CX = os.environ.get("GOOGLE_PSE_CX")
 CUSTOM_SEARCH_URL = "https://www.googleapis.com/customsearch/v1"
-SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY")
-BRAVE_SEARCH_API_KEY = os.environ.get("BRAVE_SEARCH_API_KEY")
+SERPAPI_API_KEY = os.environ.get("SERPAPI_API_KEY", "").strip()
+BRAVE_SEARCH_API_KEY = os.environ.get("BRAVE_SEARCH_API_KEY", "").strip()
 IAM_DOCS_SEARCH_PROVIDER = os.environ.get("IAM_DOCS_SEARCH_PROVIDER", "auto").strip().lower()
 
 VERTEX_AI_PROJECT = os.environ.get("VERTEX_AI_PROJECT")
@@ -3219,8 +3288,8 @@ def _search_iam_docs_google_pse(query: str, max_results: int) -> dict:
         raise ValueError("GOOGLE_DEVKNOWLEDGE_API_KEY not set")
     resp = requests.get(
         CUSTOM_SEARCH_URL,
+        headers={"X-goog-api-key": GOOGLE_DEVKNOWLEDGE_API_KEY},
         params={
-            "key": GOOGLE_DEVKNOWLEDGE_API_KEY,
             "cx": GOOGLE_PSE_CX,
             "q": query,
             "num": max_results,
@@ -3344,13 +3413,13 @@ def search_iam_docs(query: str, max_results: int = 10) -> str:
         except requests.HTTPError as e:
             status = getattr(e.response, "status_code", None)
             body = getattr(e.response, "text", "")
-            last_error = f"{p}: HTTP {status} {body[:200]}"
+            last_error = f"{p}: HTTP {status} {_redact(body)[:200]}"
         except Exception as e:
             last_error = f"{p}: {e}"
 
     return json.dumps({
         "error": "IAM docs search failed",
-        "details": last_error,
+        "details": _redact(last_error or ""),
         "hint": "Set IAM_DOCS_SEARCH_PROVIDER to one of: brave, serpapi, google, auto. "
                 "Also ensure SERPAPI_API_KEY or BRAVE_SEARCH_API_KEY is set "
                 "for non-Google providers.",
@@ -3617,7 +3686,7 @@ def list_iam_indexed() -> str:
 # at 60 req/hr.
 
 GITHUB_API_BASE = "https://api.github.com"
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 
 
 def _github_headers() -> dict:
@@ -3741,7 +3810,9 @@ def fetch_github_readme(repo: str, max_chars: int = 20000) -> str:
         repo: 'owner/name' (e.g. 'pytorch/pytorch').
         max_chars: Truncate at this many chars (default 20000).
     """
-    if "/" not in repo:
+    # Anything else could reach other API paths with the owner's token.
+    valid = re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9._-]+", repo)
+    if not valid or repo.split("/")[1] in (".", ".."):
         return json.dumps({"error": "repo must be in 'owner/name' form"}, indent=2)
 
     try:
@@ -3770,8 +3841,8 @@ def fetch_github_readme(repo: str, max_chars: int = 20000) -> str:
 # DUCKDB TOOLS
 # ═══════════════════════════════════════════════════════════════════════════
 # Read-only SQL analytics over the existing SQLite papers/chunks DB, plus ad
-# hoc SQL over Parquet/CSV/JSON files. Uses DuckDB — zero-copy SQLite attach
-# and columnar file readers. Only SELECT/WITH queries are allowed.
+# hoc SQL over Parquet/CSV/JSON files. Uses DuckDB — a copy of the SQLite
+# tables and columnar file readers. Only SELECT/WITH queries are allowed.
 
 DUCKDB_DATASETS_DIR = os.environ.get(
     "DUCKDB_DATASETS_DIR",
@@ -3781,12 +3852,16 @@ _duckdb_conn = None
 
 
 def _duckdb() -> "object":
-    """Return a shared in-memory DuckDB connection (lazy)."""
+    """Return a shared in-memory DuckDB connection (lazy).
+
+    For the embedding tools' fixed queries only. It is not locked down and has
+    the sqlite extension loaded, so caller SQL must use _locked_duckdb().
+    """
     global _duckdb_conn
     import duckdb
     if _duckdb_conn is None:
         _duckdb_conn = duckdb.connect(database=":memory:")
-        # Attach the SQLite papers index read-only so analytics_sql works.
+        # The embedding tools read chunks from the SQLite papers index.
         try:
             _duckdb_conn.execute("INSTALL sqlite; LOAD sqlite;")
             _duckdb_conn.execute(
@@ -3797,6 +3872,149 @@ def _duckdb() -> "object":
                 f"DuckDB failed to attach SQLite database at {DEFAULT_DB_PATH}: {e}"
             ) from e
     return _duckdb_conn
+
+
+def _copy_paper_index(con, db_path: str) -> None:
+    """Copy the papers and chunks tables into the DuckDB database *con* has open.
+
+    DuckDB's sqlite extension is not used here: its sqlite_scan opens any
+    database file, whatever the access settings say. The rows pass through a
+    private temporary folder, which DuckDB loads far faster than Python objects.
+    """
+    source = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        source.execute("BEGIN")  # both tables from the same moment
+        # Inside this process's folder, so a later server can remove it after a kill.
+        parent = _index_copy_dir.name if _index_copy_dir else None
+        with tempfile.TemporaryDirectory(dir=parent) as folder:
+            for table in ("papers", "chunks"):
+                info = source.execute(f"PRAGMA table_info({table})").fetchall()
+                if not info:
+                    continue
+                types = {
+                    row[1]: "BIGINT" if row[2].upper() == "INTEGER" else "VARCHAR"
+                    for row in info
+                }
+                columns = ", ".join(f'"{name}" {kind}' for name, kind in types.items())
+                con.execute(f"CREATE TABLE {table} ({columns})")
+                path = Path(folder) / f"{table}.ndjson"
+                with open(path, "w", encoding="utf-8") as out:
+                    for row in source.execute(f"SELECT * FROM {table}"):
+                        out.write(json.dumps(dict(zip(types, row))) + "\n")
+                if path.stat().st_size:
+                    spec = ", ".join(f"'{name}': '{kind}'" for name, kind in types.items())
+                    con.execute(
+                        f"INSERT INTO {table} BY NAME SELECT * FROM "
+                        f"read_json(?, format='newline_delimited', columns={{{spec}}})",
+                        [str(path)],
+                    )
+    finally:
+        source.close()
+
+
+_index_copy_lock = threading.Lock()
+_index_copy_dir = None  # private folder, removed at normal exit (see below after a kill)
+_index_copy = None  # (signature of the SQLite files, path of the DuckDB copy)
+
+
+def _index_signature(db_path: str) -> tuple:
+    """Changes whenever the SQLite file or its write-ahead log does."""
+    signature = [str(Path(db_path).resolve())]
+    for name in (db_path, f"{db_path}-wal"):
+        try:
+            info = os.stat(name)
+        except FileNotFoundError:
+            info = None
+        # An empty log holds nothing, and merely opening the database can create one.
+        signature.append(
+            (info.st_ino, info.st_size, info.st_mtime_ns) if info and info.st_size else None
+        )
+    return tuple(signature)
+
+
+_INDEX_DIR_PREFIX = "research-mcp-index-"
+
+
+def _remove_dead_index_copies() -> None:
+    """Delete index copies left by servers that were killed before they could."""
+    if os.name != "posix":  # os.kill(pid, 0) would end the process on Windows
+        return
+    name = re.compile(re.escape(_INDEX_DIR_PREFIX) + r"([1-9][0-9]{0,6})-[a-z0-9_]{8}")
+    for folder in Path(tempfile.gettempdir()).iterdir():
+        match = name.fullmatch(folder.name)
+        if not match:
+            continue
+        try:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            os.kill(int(match[1]), 0)
+        except ProcessLookupError:
+            shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _attach_paper_index(con, db_path: str) -> None:
+    """Attach a read-only copy of the paper index to *con* as papers_db.
+
+    The copy is rebuilt only after the index changes.
+    """
+    import duckdb
+
+    global _index_copy_dir, _index_copy
+    if not Path(db_path).exists():
+        raise FileNotFoundError(
+            f"No paper index at {db_path}; index a paper first or check ARXIV_DB_PATH"
+        )
+    with _index_copy_lock:
+        signature = _index_signature(db_path)
+        # The system may delete old temporary files while the server runs.
+        if (
+            _index_copy is None
+            or _index_copy[0] != signature
+            or not _index_copy[1].exists()
+        ):
+            if _index_copy_dir is None or not Path(_index_copy_dir.name).is_dir():
+                _remove_dead_index_copies()
+                _index_copy_dir = tempfile.TemporaryDirectory(
+                    prefix=f"{_INDEX_DIR_PREFIX}{os.getpid()}-"
+                )
+            path = Path(_index_copy_dir.name) / f"{uuid.uuid4().hex}.duckdb"
+            try:
+                with duckdb.connect(str(path)) as build:
+                    _copy_paper_index(build, db_path)
+            except Exception:
+                path.unlink(missing_ok=True)
+                raise
+            old, _index_copy = _index_copy, (signature, path)
+            if old:
+                old[1].unlink(missing_ok=True)  # open readers keep their handle
+        copy = str(_index_copy[1]).replace("'", "''")
+        con.execute(f"ATTACH '{copy}' AS papers_db (READ_ONLY)")
+
+
+def _locked_duckdb(allowed_dirs: list, papers_db: str = ""):
+    """A new connection for caller SQL that can read only what it is given.
+
+    DuckDB itself enforces this: files under *allowed_dirs* and, if asked, a
+    copy of the paper index. The settings are locked so a query cannot undo them.
+    """
+    import duckdb
+    con = duckdb.connect(database=":memory:")
+    try:
+        if papers_db:
+            _attach_paper_index(con, papers_db)
+        dirs = ", ".join("'{}'".format(d.replace("'", "''")) for d in allowed_dirs)
+        con.execute(f"SET allowed_directories = [{dirs}]")
+        con.execute("SET autoinstall_known_extensions = false")
+        con.execute("SET autoload_known_extensions = false")
+        con.execute("SET enable_external_access = false")
+        con.execute("SET lock_configuration = true")
+    except Exception:
+        con.close()
+        raise
+    return con
 
 
 _READ_ONLY_SQL_RE = re.compile(
@@ -3835,7 +4053,7 @@ def _duckdb_rows_to_json(cur) -> dict:
 def analytics_sql(sql: str, limit: int = 100) -> str:
     """
     Run read-only SQL analytics over the local papers/chunks SQLite DB via
-    DuckDB. The SQLite DB is attached as schema `papers_db` (read-only).
+    DuckDB. Queries read a private copy of its tables, in schema `papers_db`.
 
     Tables available:
         papers_db.papers   - paper metadata (arxiv_id, title, authors JSON,
@@ -3864,9 +4082,9 @@ def analytics_sql(sql: str, limit: int = 100) -> str:
         return json.dumps({"error": err}, indent=2)
     limit = _clamp(limit, 1, 10000)
     try:
-        con = _duckdb()
-        cur = con.execute(f"SELECT * FROM ({sql.rstrip(';')}) AS _q LIMIT {limit}")
-        result = _duckdb_rows_to_json(cur)
+        with _locked_duckdb([], papers_db=DEFAULT_DB_PATH) as con:
+            cur = con.execute(f"SELECT * FROM ({sql.rstrip(';')}) AS _q LIMIT {limit}")
+            result = _duckdb_rows_to_json(cur)
         result["limit"] = limit
         return json.dumps(result, indent=2, default=str)
     except Exception as e:
@@ -3881,7 +4099,7 @@ def list_datasets() -> str:
 
     Set DUCKDB_DATASETS_DIR to change the root (default: ~/research-datasets).
     """
-    root = Path(DUCKDB_DATASETS_DIR)
+    root = Path(DUCKDB_DATASETS_DIR).resolve()  # the paths dataset_query accepts
     if not root.exists():
         return json.dumps({
             "datasets_dir": str(root),
@@ -3967,9 +4185,9 @@ def dataset_query(sql: str, limit: int = 100) -> str:
 
     limit = _clamp(limit, 1, 10000)
     try:
-        con = _duckdb()
-        cur = con.execute(f"SELECT * FROM ({safe_sql.rstrip(';')}) AS _q LIMIT {limit}")
-        result = _duckdb_rows_to_json(cur)
+        with _locked_duckdb([f"{root}{os.sep}"]) as con:
+            cur = con.execute(f"SELECT * FROM ({safe_sql.rstrip(';')}) AS _q LIMIT {limit}")
+            result = _duckdb_rows_to_json(cur)
         result["limit"] = limit
         result["datasets_dir"] = str(root)
         return json.dumps(result, indent=2, default=str)

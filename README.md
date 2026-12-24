@@ -496,7 +496,7 @@ Ensure your `GOOGLE_DEVKNOWLEDGE_API_KEY` has the **Developer Knowledge API** en
 
 ### DuckDB `analytics_sql` can't find papers
 
-The SQLite database is attached lazily on first use. If the DB file doesn't exist yet (no papers indexed), queries will fail. Index at least one paper first:
+Each query reads a copy of the SQLite index. If the DB file doesn't exist yet (no papers indexed), `analytics_sql` returns an error naming the missing file. Index at least one paper first:
 
 ```
 search_arxiv("attention mechanism")  -> download_paper("2301.12345")
